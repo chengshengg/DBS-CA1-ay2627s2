@@ -24,6 +24,10 @@ RETURNS SETOF public.review
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF p_product_id IS NULL THEN
+        RAISE EXCEPTION 'Product ID is required.';
+    END IF;
+
     -- 1. Check the inputs
     IF p_rating IS NULL OR p_rating < 1 OR p_rating > 5 THEN
         RAISE EXCEPTION 'Rating must be a whole number from 1 to 5.';
@@ -94,6 +98,10 @@ AS $$
 DECLARE
     v_owner_id INTEGER;
 BEGIN
+    IF p_review_id IS NULL THEN
+        RAISE EXCEPTION 'Review ID is required.';
+    END IF;
+
     -- 1. Check the inputs
     IF p_rating IS NULL OR p_rating < 1 OR p_rating > 5 THEN
         RAISE EXCEPTION 'Rating must be a whole number from 1 to 5.';
@@ -152,6 +160,10 @@ DECLARE
     v_owner_id       INTEGER;
     v_comment_count  INTEGER;
 BEGIN
+    IF p_review_id IS NULL THEN
+        RAISE EXCEPTION 'Review ID is required.';
+    END IF;
+
     -- 1. Find the review's owner
     SELECT r.member_id INTO v_owner_id
     FROM public.review r
@@ -241,6 +253,10 @@ DECLARE
     v_parent_author  INTEGER;
     v_parent_deleted TIMESTAMP;
 BEGIN
+    IF p_review_id IS NULL THEN
+        RAISE EXCEPTION 'Review ID is required.';
+    END IF;
+
     -- 1. Check the input
     IF p_comment_text IS NULL OR TRIM(p_comment_text) = '' THEN
         RAISE EXCEPTION 'Comment cannot be empty.';
@@ -330,6 +346,10 @@ RETURNS TABLE (
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF p_review_id IS NULL THEN
+        RAISE EXCEPTION 'Review ID is required.';
+    END IF;
+
     IF NOT EXISTS (SELECT 1 FROM public.review r WHERE r.id = p_review_id) THEN
         RAISE EXCEPTION 'Review % does not exist.', p_review_id
             USING ERRCODE = 'P0002';
@@ -392,6 +412,10 @@ DECLARE
     v_deleted TIMESTAMP;
     v_parent  INTEGER;
 BEGIN
+    IF p_comment_id IS NULL THEN
+        RAISE EXCEPTION 'Comment ID is required.';
+    END IF;
+
     -- 1. Find the comment
     SELECT c.member_id, c.deleted_at, c.parent_comment_id
     INTO v_author, v_deleted, v_parent

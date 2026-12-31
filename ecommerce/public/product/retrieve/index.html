@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>All Products – HydroMax Shop</title>
   <link rel="stylesheet" href="/product/retrieve/style.css"/>
+  <link rel="stylesheet" href="/review/style.css"/>
 </head>
 <body>
 
@@ -16,6 +17,7 @@
     </div>
     <div class="nav-links">
       <span class="nav-welcome">Welcome, <strong id="navUsername">User</strong></span>
+      <a href="/product/retrieve" class="nav-link">Products</a>
       <a href="/review/retrieve/all" class="nav-link">My Reviews</a>
       <a href="/review/create" class="nav-link">Write a Review</a>
       <button class="btn-logout" onclick="logout()">Logout</button>
@@ -32,6 +34,9 @@
 
   <!-- Main Content -->
   <main class="main-content">
+
+    <!-- Product list (shown when no ?id= in the URL) -->
+    <div id="productListView">
 
     <!-- Search & Filter Bar -->
     <div class="filter-bar">
@@ -65,8 +70,6 @@
       <span id="productCount">Loading products...</span>
     </div>
 
-    <!-- Message -->
-    <div id="message" class="message hidden"></div>
 
     <!-- Product Grid -->
     <div class="product-grid" id="productGrid">
@@ -79,12 +82,21 @@
       <div class="product-card skeleton"></div>
     </div>
 
+    </div>
+
+    <!-- Message -->
+    <div id="message" class="message hidden"></div>
+
+    <!-- Single product with reviews and comments (shown for ?id=) -->
+    <div id="productDetail" class="hidden"></div>
+
   </main>
 
   <footer class="footer">
     <p>© 2025 HydroMax Shop · ST0525 Database Systems CA1</p>
   </footer>
 
+  <script src="/js/common.js"></script>
   <script src="/product/retrieve/script.js"></script>
 </body>
 </html>
