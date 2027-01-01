@@ -7,6 +7,8 @@ const STATUS_BY_CODE = {
   "42501": 403, // not allowed (access control)
   "22P02": 400, // value of the wrong type, e.g. "abc" for an id
   "22003": 400, // number out of range
+  "22007": 400, // badly formatted date
+  "22008": 400, // date out of range
   "23505": 409, // unique constraint
   "23514": 400, // check constraint
 };
@@ -18,7 +20,7 @@ const sendDbError = (res, err) => {
     return res.status(500).json({ success: false, message: "Server error." });
   }
   const message =
-    err.code === "22P02" || err.code === "22003"
+    ["22P02", "22003", "22007", "22008"].includes(err.code)
       ? "Invalid input. Please check the values you entered."
       : err.message;
   res.status(status).json({ success: false, message });

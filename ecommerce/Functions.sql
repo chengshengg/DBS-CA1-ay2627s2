@@ -464,3 +464,185 @@ BEGIN
     RETURN QUERY SELECT p_comment_id, 'HARD'::VARCHAR;
 END;
 $$;
+
+
+-- ============================================================
+-- ADMIN DASHBOARD: get_sale_order_summary
+-- Joins member, sale_order, sale_order_item and product, then:
+--   FILTER  by date range, gender, product type, order status, age group
+--           (NULL = no filter)
+--   GROUP   by p_group_by:
+--             'none'         one row per order line (detailed view)
+--             'product'      sales per product (top-selling products)
+--             'product_type' sales per category
+--             'member'       spending per member
+--             'gender'       spending per gender
+--             'age_group'    spending per age group
+--             'month'        sales per month
+--             'status'       orders per status
+--   SORT    by p_sort_by: 'latest_date', 'total_amount', 'order_count',
+--           'quantity' (highest first) or 'name' (A-Z)
+-- GROUPING SETS adds one extra row (is_total = TRUE) with the grand totals
+-- for everything that matched the filters; the dashboard's stat cards use it.
+-- ============================================================
+CREATE OR REPLACE FUNCTION public.get_sale_order_summary(
+    p_start_date   DATE    DEFAULT NULL,
+    p_end_date     DATE    DEFAULT NULL,
+    p_gender       CHAR    DEFAULT NULL,
+    p_product_type VARCHAR DEFAULT NULL,
+    p_status       VARCHAR DEFAULT NULL,
+    p_age_group    VARCHAR DEFAULT NULL,
+    p_group_by     VARCHAR DEFAULT 'none',
+    p_sort_by      VARCHAR DEFAULT 'latest_date'
+)
+RETURNS TABLE (
+    is_total        BOOLEAN,   -- TRUE for the grand-total row
+    group_label     TEXT,      -- customer (detailed view) or the group's name
+    order_id        INTEGER,   -- detailed view only
+    order_date      TIMESTAMP, -- detailed: order date; grouped: latest order in group
+    customer_name   VARCHAR,   -- detailed view only
+    gender          CHAR,      -- detailed view only
+    age_group       TEXT,      -- detailed view only
+    product_name    VARCHAR,   -- detailed view only
+    product_type    VARCHAR,   -- detailed view only
+    status          VARCHAR,   -- detailed view only
+    unit_price      NUMERIC,   -- detailed view only
+    total_quantity  NUMERIC,
+    total_amount    NUMERIC,
+    order_count     BIGINT,
+    customer_count  BIGINT,
+    avg_order_value NUMERIC
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_group_by VARCHAR := COALESCE(p_group_by, 'none');
+    v_sort_by  VARCHAR := COALESCE(p_sort_by, 'latest_date');
+BEGIN
+    -- 1. Validate the filter values
+    IF p_start_date IS NOT NULL AND p_end_date IS NOT NULL AND p_start_date > p_end_date THEN
+        RAISE EXCEPTION 'Start date cannot be after end date.';
+    END IF;
+
+    IF p_gender IS NOT NULL AND p_gender NOT IN ('M', 'F') THEN
+        RAISE EXCEPTION 'Gender must be M or F.';
+    END IF;
+
+    IF p_status IS NOT NULL AND p_status NOT IN ('COMPLETED', 'PACKING', 'CANCELLED') THEN
+        RAISE EXCEPTION 'Status must be COMPLETED, PACKING or CANCELLED.';
+    END IF;
+
+    IF p_age_group IS NOT NULL AND p_age_group NOT IN ('Under 25', '25-34', '35-44', '45 and above') THEN
+        RAISE EXCEPTION 'Age group must be one of: Under 25, 25-34, 35-44, 45 and above.';
+    END IF;
+
+    IF v_group_by NOT IN ('none', 'product', 'product_type', 'member', 'gender', 'age_group', 'month', 'status') THEN
+        RAISE EXCEPTION 'Invalid group by option: %.', v_group_by;
+    END IF;
+
+    IF v_sort_by NOT IN ('latest_date', 'total_amount', 'order_count', 'quantity', 'name') THEN
+        RAISE EXCEPTION 'Invalid sort option: %.', v_sort_by;
+    END IF;
+
+    -- 2. Join, filter, group and sort
+    RETURN QUERY
+    WITH base AS (
+        -- One row per order line, joined across the four tables
+        SELECT soi.id                       AS line_id,
+               so.id                        AS so_id,
+               so.order_datetime            AS so_datetime,
+               so.status                    AS so_status,
+               m.id                         AS m_id,
+               m.username                   AS m_username,
+               m.gender                     AS m_gender,
+               CASE
+                   WHEN DATE_PART('year', AGE(CURRENT_DATE, m.dob)) < 25 THEN 'Under 25'
+                   WHEN DATE_PART('year', AGE(CURRENT_DATE, m.dob)) < 35 THEN '25-34'
+                   WHEN DATE_PART('year', AGE(CURRENT_DATE, m.dob)) < 45 THEN '35-44'
+                   ELSE '45 and above'
+               END                          AS m_age_group,
+               p.name                       AS p_name,
+               p.product_type               AS p_type,
+               p.unit_price                 AS p_price,
+               soi.quantity                 AS qty,
+               soi.quantity * p.unit_price  AS line_total
+        FROM public.sale_order so
+        JOIN public.member m            ON m.id = so.member_id
+        JOIN public.sale_order_item soi ON soi.sale_order_id = so.id
+        JOIN public.product p           ON p.id = soi.product_id
+    ),
+    filtered AS (
+        -- Apply the filters; a NULL filter means "don't filter on this"
+        SELECT b.*,
+               CASE v_group_by
+                   WHEN 'none'         THEN b.line_id::TEXT
+                   WHEN 'product'      THEN b.p_name
+                   WHEN 'product_type' THEN b.p_type
+                   WHEN 'member'       THEN b.m_username
+                   WHEN 'gender'       THEN CASE b.m_gender WHEN 'M' THEN 'Male' ELSE 'Female' END
+                   WHEN 'age_group'    THEN b.m_age_group
+                   WHEN 'month'        THEN TO_CHAR(b.so_datetime, 'YYYY-MM')
+                   WHEN 'status'       THEN b.so_status
+               END AS group_key
+        FROM base b
+        WHERE (p_start_date   IS NULL OR b.so_datetime >= p_start_date)
+          AND (p_end_date     IS NULL OR b.so_datetime <  p_end_date + 1)   -- end date inclusive
+          AND (p_gender       IS NULL OR b.m_gender    = p_gender)
+          AND (p_product_type IS NULL OR b.p_type      = p_product_type)
+          AND (p_status       IS NULL OR b.so_status   = p_status)
+          AND (p_age_group    IS NULL OR b.m_age_group = p_age_group)
+    ),
+    grouped AS (
+        -- GROUPING SETS: one row per group_key, plus () = one grand-total row
+        SELECT GROUPING(f.group_key) = 1                          AS g_total,
+               f.group_key                                        AS g_key,
+               MAX(f.m_username)                                  AS g_username,
+               MAX(f.so_id)                                       AS g_order_id,
+               MAX(f.so_datetime)                                 AS g_latest,
+               MAX(f.m_gender)                                    AS g_gender,
+               MAX(f.m_age_group)                                 AS g_age_group,
+               MAX(f.p_name)                                      AS g_product,
+               MAX(f.p_type)                                      AS g_type,
+               MAX(f.so_status)                                   AS g_status,
+               MAX(f.p_price)                                     AS g_price,
+               SUM(f.qty)                                         AS g_qty,
+               SUM(f.line_total)                                  AS g_amount,
+               COUNT(DISTINCT f.so_id)                            AS g_orders,
+               COUNT(DISTINCT f.m_id)                             AS g_customers,
+               ROUND(SUM(f.line_total) / COUNT(DISTINCT f.so_id), 2) AS g_avg
+        FROM filtered f
+        GROUP BY GROUPING SETS ((f.group_key), ())
+    )
+    SELECT g.g_total,
+           CASE WHEN g.g_total THEN 'All'
+                WHEN v_group_by = 'none' THEN g.g_username::TEXT
+                ELSE g.g_key END,
+           -- Detail columns only make sense when each row is a single order line
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_order_id  END,
+           g.g_latest,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_username::VARCHAR  END,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_gender::CHAR    END,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_age_group END,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_product::VARCHAR   END,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_type::VARCHAR      END,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_status::VARCHAR    END,
+           CASE WHEN v_group_by = 'none' AND NOT g.g_total THEN g.g_price     END,
+           g.g_qty,
+           g.g_amount,
+           g.g_orders,
+           g.g_customers,
+           g.g_avg
+    FROM grouped g
+    -- The grand-total row only exists if something matched the filters
+    WHERE NOT (g.g_total AND g.g_orders = 0)
+    ORDER BY
+        g.g_total DESC,                                                       -- total row first
+        CASE WHEN v_sort_by = 'latest_date'  THEN g.g_latest END DESC NULLS LAST,
+        CASE WHEN v_sort_by = 'total_amount' THEN g.g_amount END DESC NULLS LAST,
+        CASE WHEN v_sort_by = 'order_count'  THEN g.g_orders END DESC NULLS LAST,
+        CASE WHEN v_sort_by = 'quantity'     THEN g.g_qty    END DESC NULLS LAST,
+        CASE WHEN v_sort_by = 'name' AND v_group_by = 'none' THEN g.g_username::TEXT
+             WHEN v_sort_by = 'name' THEN g.g_key END ASC NULLS LAST,
+        g.g_latest DESC, g.g_key;
+END;
+$$;
